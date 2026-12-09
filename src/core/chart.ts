@@ -5,7 +5,12 @@ import { hitCandle, renderCandles } from "../charts/candle";
 import { hitCombo, renderCombo } from "../charts/combo";
 import { hitDonut, renderDonut } from "../charts/donut";
 import { hitFunnel, renderFunnel } from "../charts/funnel";
-import { FLOW_RIPPLE, hitXY, renderLine } from "../charts/line";
+import {
+  FLOW_RIPPLE,
+  hitXY,
+  renderLine,
+  renderStackedArea,
+} from "../charts/line";
 import { drawRadarHover, hitRadar, renderRadar } from "../charts/radar";
 import { hitRangeArea, renderRangeArea } from "../charts/rangearea";
 import type { RenderContext } from "../charts/registry";
@@ -61,7 +66,10 @@ const MODULES: Record<ChartType, TypeModule> = {
     defaultTooltip: true,
   },
   area: {
-    render: (r) => renderLine(r, true),
+    render: (r) =>
+      r.opts.stacked && r.opts.yScale !== "log"
+        ? renderStackedArea(r)
+        : renderLine(r, true),
     hit: (r, px) => hitXY(r, px),
     axes: true,
     defaultTooltip: true,
@@ -176,6 +184,8 @@ export class Chart {
   private rect: DOMRect | null = null;
   private pointer: { x: number; y: number } | null = null;
   private hover: HoverInfo | null = null;
+  /** bumped whenever `hover` is reassigned — cheaper frame-key input than serializing it */
+  private hoverRev = 0;
   private animStart: number | null = null;
   private animDur = 0;
   private view: { x: [number, number]; y: [number, number] } = {
@@ -201,6 +211,9 @@ export class Chart {
   /** memoized {@link makeScales} — keyed on view domain + plot + volBand */
   private scKey: string | null = null;
   private scCache: { xScale: Scale; yScale: Scale } | null = null;
+  /** memoized y-tick label widths — `layout()` runs per pan/wheel event and
+   *  `measureText` per tick dominated it; tick strings repeat across frames */
+  private labelW = new Map<string, number>();
   private lastAppendAt = 0;
   private estInterval = 400;
   private legend: Legend | null = null;
@@ -306,12 +319,13 @@ export class Chart {
   private maybeInitGpu(): void {
     if (this.gpu || this.gpuInit || this.destroyed) return;
     if (!GPU_KIND[this.options.type]) return;
+    // stacked area bands need paired Canvas2D edges — no GPU path yet
+    if (this.options.type === "area" && this.options.stacked) return;
     const r = this.options.renderer ?? "auto";
     if (r !== "auto" && r !== "webgpu") return;
     if (r === "auto") {
       const d = this.data;
-      const pts =
-        d.kind === "xy" ? d.sortedX.length * Math.max(1, d.series.length) : 0;
+      const pts = d.kind === "xy" ? d.n * Math.max(1, d.series.length) : 0;
       if (pts < (this.options.gpuThreshold ?? GPU_THRESHOLD)) return;
     }
     this.gpuInit = true;
@@ -503,8 +517,13 @@ export class Chart {
       for (let i = 0; i < n; i++) sortedX[i] = xRaw[idx[i] as number] as number;
     }
     const prevSeries = prev?.kind === "xy" ? prev.series : [];
+    // prev channels are only safe to adopt when they cover every new index —
+    // over-allocated tails would feed stale values to the animation lerp
+    const prevN = prev?.kind === "xy" ? prev.n : 0;
+    const adoptPrev = prevN >= n;
     const nd: NormalizedXY = {
       kind: "xy",
+      n,
       sortedX,
       series: d.series.map((s, i) => {
         let hasGaps = false;
@@ -529,12 +548,12 @@ export class Chart {
           label: s.label ?? `Series ${i + 1}`,
           color: seriesColor(this.theme, i, s.color),
           y,
-          prevY: prevSeries[i]?.y ?? null,
-          prevYLog: prevSeries[i]?.yLog ?? null,
+          prevY: adoptPrev ? (prevSeries[i]?.y ?? null) : null,
+          prevYLog: adoptPrev ? (prevSeries[i]?.yLog ?? null) : null,
           r: chan(s.r),
           y2: chan(s.y2),
-          prevY2: prevSeries[i]?.y2 ?? null,
-          prevY2Log: prevSeries[i]?.y2Log ?? null,
+          prevY2: adoptPrev ? (prevSeries[i]?.y2 ?? null) : null,
+          prevY2Log: adoptPrev ? (prevSeries[i]?.y2Log ?? null) : null,
           hasGaps,
           pathCache: null,
         };
@@ -634,6 +653,7 @@ export class Chart {
     this.pointer = null;
     if (this.hover) {
       this.hover = null;
+      this.hoverRev++;
       this.paintOverlay();
       this.tooltip?.hide();
       this.options.onHover?.(null);
@@ -1025,13 +1045,32 @@ export class Chart {
     const ctx = this.backend.main;
     const fmtY = this.options.labels?.y ?? formatSI;
     const plotH = Math.max(1, h - 8 - LABEL_H - ins.top - ins.bottom);
+    const horizBar =
+      this.options.horizontal === true &&
+      this.options.type === "bar" &&
+      this.data.kind === "category";
     const yTicks =
-      this.data.kind === "donut" ? [] : this.yTickVals(dom.y, plotH).major;
+      this.data.kind === "donut" || horizBar
+        ? []
+        : this.yTickVals(dom.y, plotH).major;
     let gutter = 0;
-    if (yTicks.length) {
-      ctx.font = `11px ${this.theme.fontFamily}`;
+    ctx.font = `11px ${this.theme.fontFamily}`;
+    if (horizBar && this.data.kind === "category") {
+      // left gutter fits the widest category label
+      for (const c of this.data.categories) {
+        const w = ctx.measureText(c).width;
+        if (w > gutter) gutter = w;
+      }
+      gutter += GUTTER_PAD;
+    } else if (yTicks.length) {
       for (const t of yTicks) {
-        gutter = Math.max(gutter, ctx.measureText(fmtY(t)).width);
+        const label = fmtY(t);
+        let w = this.labelW.get(label);
+        if (w === undefined) {
+          w = ctx.measureText(label).width;
+          this.labelW.set(label, w);
+        }
+        if (w > gutter) gutter = w;
       }
       gutter += GUTTER_PAD;
     }
@@ -1064,7 +1103,7 @@ export class Chart {
     // domain candidates for a log axis must be strictly positive
     const yOk = (v: number): boolean => Number.isFinite(v) && (!logY || v > 0);
     if (d.kind === "xy") {
-      const nx = d.sortedX.length;
+      const nx = d.n;
       const vis = this.options.window ?? this.options.maxPoints;
       // kept edge points stay in the buffer but outside the visible domain
       const x0 = vis != null && nx > vis ? nx - vis : 0;
@@ -1075,21 +1114,43 @@ export class Chart {
           : [0, 1];
       let min = Infinity;
       let max = -Infinity;
-      for (let si = 0; si < d.series.length; si++) {
+      // stacked area bands span cumulative sums — the domain must cover
+      // the stack tops/bottoms, not the raw per-series values
+      const stackedArea =
+        this.options.type === "area" && this.options.stacked === true && !logY;
+      if (stackedArea) {
+        for (let i = x0; i < nx; i++) {
+          let pos = 0;
+          let neg = 0;
+          for (let si = 0; si < d.series.length; si++) {
+            if (this.hidden.has(si)) continue;
+            const s = d.series[si];
+            if (!s || i >= Math.min(nx, s.y.length)) continue;
+            const v = s.y[i] as number;
+            if (!Number.isFinite(v)) continue;
+            if (v >= 0) pos += v;
+            else neg += v;
+          }
+          if (neg < min) min = neg;
+          if (pos > max) max = pos;
+        }
+      }
+      for (let si = 0; si < d.series.length && !stackedArea; si++) {
         if (this.hidden.has(si)) continue;
         const s = d.series[si];
         if (!s) continue;
         const y = s.y;
-        const i0 = Math.min(x0, y.length);
+        const yn = Math.min(nx, y.length);
+        const i0 = Math.min(x0, yn);
         if (!logY && !s.hasGaps) {
           // verbatim scan — no per-point checks needed
-          for (let i = i0; i < y.length; i++) {
+          for (let i = i0; i < yn; i++) {
             const v = y[i] as number;
             if (v < min) min = v;
             if (v > max) max = v;
           }
         } else {
-          for (let i = i0; i < y.length; i++) {
+          for (let i = i0; i < yn; i++) {
             const v = y[i] as number;
             if (!yOk(v)) continue;
             if (v < min) min = v;
@@ -1098,15 +1159,16 @@ export class Chart {
         }
         const y2 = s.y2;
         if (y2) {
-          const j0 = Math.min(x0, y2.length);
+          const y2n = Math.min(nx, y2.length);
+          const j0 = Math.min(x0, y2n);
           if (!logY && !s.hasGaps) {
-            for (let i = j0; i < y2.length; i++) {
+            for (let i = j0; i < y2n; i++) {
               const v = y2[i] as number;
               if (v < min) min = v;
               if (v > max) max = v;
             }
           } else {
-            for (let i = j0; i < y2.length; i++) {
+            for (let i = j0; i < y2n; i++) {
               const v = y2[i] as number;
               if (!yOk(v)) continue;
               if (v < min) min = v;
@@ -1176,11 +1238,20 @@ export class Chart {
         min = logY ? 1 : 0;
         max = logY ? 10 : 1;
       }
+      const valueDomain = this.yDomain(
+        logY ? this.logPad(min, max) : padDomain(min, max, true),
+      );
+      // horizontal bars transpose the axes: value domain on x, reversed
+      // category index on y so category 0 sits at the top
+      if (this.options.horizontal === true && this.options.type === "bar") {
+        return {
+          x: [valueDomain[0], valueDomain[1]],
+          y: [d.categories.length, 0],
+        };
+      }
       return {
         x: [0, d.categories.length],
-        y: this.yDomain(
-          logY ? this.logPad(min, max) : padDomain(min, max, true),
-        ),
+        y: valueDomain,
       };
     }
     if (d.kind === "ohlc") {
@@ -1267,23 +1338,24 @@ export class Chart {
     const key = `${dom.x[0]}|${dom.x[1]}|${dom.y[0]}|${dom.y[1]}|${plot.x}|${plot.y}|${plot.w}|${plot.h}|${volBand}`;
     if (this.scKey === key && this.scCache) return this.scCache;
     const base = this.options.logBase ?? 10;
-    const x0 =
-      this.options.xScale === "log" ? Math.max(dom.x[0], 1e-300) : dom.x[0];
+    // horizontal bars put the value domain on x — the value axis keeps the
+    // yScale/yMin/yMax/labels.y semantics, so its log flag moves to xScale
+    const horizBar =
+      this.options.horizontal === true &&
+      this.options.type === "bar" &&
+      this.data.kind === "category";
+    const xLog = horizBar
+      ? this.options.yScale === "log"
+      : this.options.xScale === "log";
+    const yLog = horizBar ? false : this.options.yScale === "log";
+    const x0 = xLog ? Math.max(dom.x[0], 1e-300) : dom.x[0];
     const out = {
-      xScale:
-        this.options.xScale === "log"
-          ? logScale(x0, dom.x[1], plot.x, plot.x + plot.w, base)
-          : linearScale(dom.x[0], dom.x[1], plot.x, plot.x + plot.w),
-      yScale:
-        this.options.yScale === "log"
-          ? logScale(
-              dom.y[0],
-              dom.y[1],
-              plot.y + plot.h - volBand,
-              plot.y,
-              base,
-            )
-          : linearScale(dom.y[0], dom.y[1], plot.y + plot.h - volBand, plot.y),
+      xScale: xLog
+        ? logScale(x0, dom.x[1], plot.x, plot.x + plot.w, base)
+        : linearScale(dom.x[0], dom.x[1], plot.x, plot.x + plot.w),
+      yScale: yLog
+        ? logScale(dom.y[0], dom.y[1], plot.y + plot.h - volBand, plot.y, base)
+        : linearScale(dom.y[0], dom.y[1], plot.y + plot.h - volBand, plot.y),
     };
     this.scKey = key;
     this.scCache = out;
@@ -1334,6 +1406,68 @@ export class Chart {
     ctx.fillStyle = this.theme.textMuted;
 
     const showGrid = this.options.grid ?? true;
+    // horizontal bars transpose the axes: value ticks/grid on x, category
+    // labels in the left gutter — handled as a dedicated pass
+    if (
+      this.options.horizontal === true &&
+      this.options.type === "bar" &&
+      this.data.kind === "category"
+    ) {
+      const cats = this.data.categories;
+      const vT = this.yTickVals(xScale.domain, plot.w);
+      const vStroke = (ticks: number[], alpha: number): void => {
+        ctx.strokeStyle =
+          alpha === 1 ? this.theme.grid : withAlpha(this.theme.grid, alpha);
+        ctx.lineWidth = 1;
+        ctx.beginPath();
+        for (const t of ticks) {
+          const px = xScale(t);
+          if (!Number.isFinite(px)) continue;
+          ctx.moveTo(Math.round(px) + 0.5, plot.y);
+          ctx.lineTo(Math.round(px) + 0.5, plot.y + plot.h);
+        }
+        ctx.stroke();
+      };
+      if (showGrid) {
+        vStroke(vT.minor, 0.5);
+        vStroke(vT.major, 1);
+      }
+      ctx.textBaseline = "top";
+      for (const t of vT.major) {
+        const px = xScale(t);
+        if (!Number.isFinite(px)) continue;
+        ctx.textAlign =
+          px < plot.x + 24
+            ? "left"
+            : px > plot.x + plot.w - 24
+              ? "right"
+              : "center";
+        ctx.fillText(fmtY(t), px, plot.y + plot.h + 6);
+      }
+      ctx.textAlign = "right";
+      ctx.textBaseline = "middle";
+      const hSlot = plot.h / Math.max(1, cats.length);
+      for (let i = 0; i < cats.length; i++) {
+        ctx.fillText(
+          cats[i] ?? "",
+          plot.x - GUTTER_PAD,
+          plot.y + hSlot * (i + 0.5),
+        );
+      }
+      const bv = this.options.yScale === "log" ? xScale.domain[0] : 0;
+      const bx = Math.round(xScale(bv)) + 0.5;
+      if (bx >= plot.x && bx <= plot.x + plot.w + 1) {
+        ctx.strokeStyle = this.theme.axisBaseline;
+        ctx.lineWidth = 1;
+        ctx.beginPath();
+        ctx.moveTo(bx, plot.y);
+        ctx.lineTo(bx, plot.y + plot.h);
+        ctx.stroke();
+      }
+      this.backend.blitGrid();
+      this.gridKey = key;
+      return;
+    }
     const yT = this.yTickVals(yScale.domain, plot.h);
     const strokeTicks = (ticks: number[], alpha: number): void => {
       ctx.strokeStyle =
@@ -1426,7 +1560,7 @@ export class Chart {
     let hid = "";
     for (const h of this.hidden) hid += `${h},`;
     const gpu = this.gpu;
-    const key = `${t}|${this.dataRev}|${this.backend.gridRev}|${dom.x[0]}|${dom.x[1]}|${dom.y[0]}|${dom.y[1]}|${plot.x}|${plot.y}|${plot.w}|${plot.h}|${hid}|${JSON.stringify(this.hover)}|${gpu ? (gpu.unavailable ? 2 : 1) : 0}`;
+    const key = `${t}|${this.dataRev}|${this.backend.gridRev}|${dom.x[0]}|${dom.x[1]}|${dom.y[0]}|${dom.y[1]}|${plot.x}|${plot.y}|${plot.w}|${plot.h}|${hid}|${this.hoverRev}|${gpu ? (gpu.unavailable ? 2 : 1) : 0}`;
     if (this.frameKey === key) return;
     this.frameKey = key;
     this.backend.begin();
@@ -1575,9 +1709,12 @@ export class Chart {
       const d = this.data;
       if (info.kind === "point" && (d.kind === "xy" || d.kind === "category")) {
         for (const v of info.values) {
-          const s = d.series.find(
-            (s2) => s2.label === v.label && s2.color === v.color,
-          );
+          const s =
+            v.si != null
+              ? d.series[v.si]
+              : d.series.find(
+                  (s2) => s2.label === v.label && s2.color === v.color,
+                );
           const yv = s
             ? "y" in s
               ? s.y[info.index]
@@ -1609,6 +1746,7 @@ export class Chart {
     if (!info) {
       if (this.hover) {
         this.hover = null;
+        this.hoverRev++;
         this.paintOverlay();
         this.tooltip?.hide();
         this.options.onHover?.(null);
@@ -1616,6 +1754,7 @@ export class Chart {
       return;
     }
     this.hover = info;
+    this.hoverRev++;
     this.paintOverlay();
     this.options.onHover?.(info);
     if (!this.tooltip) return;
@@ -1748,7 +1887,7 @@ export class Chart {
     const logY = this.options.yScale === "log";
     const invLb = 1 / Math.log(this.options.logBase ?? 10);
     const ys = Array.isArray(y) ? y : [y];
-    const n = d.sortedX.length;
+    const n = d.n;
     // retention cap: maxPoints wins, else window; the EDGE_KEEP margin keeps
     // outgoing points in the buffer so they animate fully off-screen
     const win = this.options.window;
@@ -1760,116 +1899,104 @@ export class Chart {
           : undefined;
     const drop = cap != null ? Math.max(0, n + 1 - cap) : 0;
     const m = n + 1 - drop;
-    const steady = drop === 1;
+    // prevY channels only feed the animation lerp — skip the O(n) snapshot
+    // entirely when the chart doesn't animate
+    const anim = this.resolveAnimDur() > 0;
+    // pre-mutation tail values — in-place channel writes below would
+    // otherwise clobber the "animates-from" value the GPU append needs
+    const oldTails = d.series.map((s) => s.y[n - 1] as number);
 
-    let sortedX: Float64Array;
-    let sortedXLog: Float64Array | undefined;
-    if (steady) {
-      // window full: shift in place instead of reallocating
-      sortedX = d.sortedX;
-      sortedX.copyWithin(0, 1);
-      sortedX[n - 1] = x;
-      sortedXLog = d.sortedXLog;
-      if (sortedXLog) {
-        sortedXLog.copyWithin(0, 1);
-        sortedXLog[n - 1] = x > 0 ? Math.log(x) * invLb : NaN;
+    // capacity helpers: arrays are front-aligned with logical length n and
+    // may be over-allocated; growth is geometric so appends stay amortized O(1)
+    const growKeep = (a: Float64Array): Float64Array => {
+      const c = Math.max(m, Math.ceil(a.length * 1.5));
+      const b = new Float64Array(c);
+      b.set(a.subarray(0, n));
+      return b;
+    };
+    /**
+     * Append one value to a channel in place: shift left by `drop`, write the
+     * tail. When `wantPrev`, also produces the from-values buffer — the
+     * shifted copy plus a tail override — reusing the previous prev buffer.
+     */
+    const push = (
+      cur: Float64Array,
+      prev: Float64Array | null,
+      tail: number,
+      wantPrev: boolean,
+    ): { cur: Float64Array; prev: Float64Array | null } => {
+      let a = cur;
+      if (a.length < m) a = growKeep(a);
+      if (drop > 0) a.copyWithin(0, drop, n);
+      if (!wantPrev) {
+        a[m - 1] = tail;
+        return { cur: a, prev: null };
       }
-    } else {
-      sortedX = new Float64Array(m);
-      sortedX.set(d.sortedX.subarray(drop));
-      sortedX[m - 1] = x;
-      if (d.sortedXLog) {
-        sortedXLog = new Float64Array(m);
-        sortedXLog.set(d.sortedXLog.subarray(drop));
-        sortedXLog[m - 1] = x > 0 ? Math.log(x) * invLb : NaN;
+      let b = prev;
+      if (!b || b.length < m) b = new Float64Array(a.length);
+      b.set(a.subarray(0, m - 1));
+      b[m - 1] = m > 1 ? (a[m - 2] as number) : tail;
+      a[m - 1] = tail;
+      return { cur: a, prev: b };
+    };
+
+    let sortedX = d.sortedX;
+    if (sortedX.length < m) sortedX = growKeep(sortedX);
+    if (drop > 0) sortedX.copyWithin(0, drop, n);
+    sortedX[m - 1] = x;
+    let sortedXLog = d.sortedXLog;
+    if (sortedXLog) {
+      if (sortedXLog.length < m) {
+        const c = Math.max(m, Math.ceil(sortedXLog.length * 1.5));
+        const b = new Float64Array(c);
+        b.set(sortedXLog.subarray(0, n));
+        sortedXLog = b;
       }
+      if (drop > 0) sortedXLog.copyWithin(0, drop, n);
+      sortedXLog[m - 1] = x > 0 ? Math.log(x) * invLb : NaN;
     }
 
     const series = d.series.map((s, i) => {
-      const v = ys[i] ?? s.y[n - 1] ?? 0;
-      let yNew: Float64Array;
-      let prevY: Float64Array;
-      if (steady) {
-        // shifted in place, s.y now holds the previous alignment and its
-        // last slot already equals yNew[m-2] — reuse it as prevY; recycle
-        // the old prevY buffer as yNew so steady-state appends don't alloc
-        s.y.copyWithin(0, 1);
-        prevY = s.y;
-        yNew = s.prevY && s.prevY.length === m ? s.prevY : new Float64Array(m);
-        yNew.set(prevY);
-        yNew[m - 1] = v;
-      } else {
-        yNew = new Float64Array(m);
-        yNew.set(s.y.subarray(drop));
-        yNew[m - 1] = v;
-        prevY = new Float64Array(m);
-        prevY.set(s.y.subarray(drop));
-        prevY[m - 1] =
-          m > 1 ? (yNew[m - 2] as number) : (yNew[m - 1] as number);
-      }
-      // auxiliary channels (bubble r, rangearea y2) ride along — the new
-      // tail duplicates the last retained value
-      let rNew: Float64Array | null = null;
-      if (s.r) {
-        rNew = new Float64Array(m);
-        rNew.set(s.r.subarray(drop));
-        rNew[m - 1] = s.r[n - 1] as number;
-      }
-      let y2New: Float64Array | null = null;
-      let prevY2: Float64Array | null = null;
-      if (s.y2) {
-        y2New = new Float64Array(m);
-        y2New.set(s.y2.subarray(drop));
-        y2New[m - 1] = s.y2[n - 1] as number;
-        prevY2 = new Float64Array(m);
-        prevY2.set(s.y2.subarray(drop));
-        prevY2[m - 1] =
-          m > 1 ? (y2New[m - 2] as number) : (y2New[m - 1] as number);
-      }
+      const v = ys[i] ?? oldTails[i] ?? 0;
+      const y2Tail = s.y2 ? (s.y2[n - 1] as number) : 0;
+      const rTail = s.r ? (s.r[n - 1] as number) : 0;
+      const y = push(s.y, anim ? s.prevY : null, v, anim);
+      const y2 = s.y2 ? push(s.y2, anim ? s.prevY2 : null, y2Tail, anim) : null;
+      const r = s.r ? push(s.r, null, rTail, false) : null;
       // display-space log channels mirror the raw copies — the new tail
       // transforms once, the rest shifts like the raw arrays
-      let yLogNew: Float64Array | undefined;
+      let yLog: Float64Array | undefined;
       let prevYLog: Float64Array | null = null;
       if (logY) {
         const lv = v > 0 ? Math.log(v) * invLb : NaN;
-        const sl = s.yLog;
-        if (steady && sl) {
-          sl.copyWithin(0, 1);
-          prevYLog = sl;
-          yLogNew =
-            s.prevYLog && s.prevYLog.length === m
-              ? s.prevYLog
-              : new Float64Array(m);
-          yLogNew.set(prevYLog);
-          yLogNew[m - 1] = lv;
-        } else if (sl) {
-          yLogNew = new Float64Array(m);
-          yLogNew.set(sl.subarray(drop));
-          yLogNew[m - 1] = lv;
-          prevYLog = new Float64Array(m);
-          prevYLog.set(sl.subarray(drop));
-          prevYLog[m - 1] = m > 1 ? (yLogNew[m - 2] as number) : lv;
+        if (s.yLog) {
+          const p = push(s.yLog, anim ? (s.prevYLog ?? null) : null, lv, anim);
+          yLog = p.cur;
+          prevYLog = p.prev;
         } else {
-          yLogNew = logMap(yNew, invLb);
-          prevYLog = logMap(prevY, invLb);
+          yLog = logMap(y.cur.subarray(0, m), invLb);
+          prevYLog =
+            anim && y.prev ? logMap(y.prev.subarray(0, m), invLb) : null;
         }
       }
-      let y2LogNew: Float64Array | null = null;
+      let y2Log: Float64Array | null = null;
       let prevY2Log: Float64Array | null = null;
-      if (logY && y2New) {
-        const w = y2New[m - 1] as number;
-        const s2l = s.y2Log;
-        if (s2l) {
-          y2LogNew = new Float64Array(m);
-          y2LogNew.set(s2l.subarray(drop));
-          y2LogNew[m - 1] = w > 0 ? Math.log(w) * invLb : NaN;
-          prevY2Log = new Float64Array(m);
-          prevY2Log.set(s2l.subarray(drop));
-          prevY2Log[m - 1] =
-            m > 1 ? (y2LogNew[m - 2] as number) : (y2LogNew[m - 1] as number);
-        } else {
-          y2LogNew = logMap(y2New, invLb);
-          prevY2Log = prevY2 ? logMap(prevY2, invLb) : null;
+      if (logY && s.y2) {
+        const w = y2Tail;
+        const lw = w > 0 ? Math.log(w) * invLb : NaN;
+        if (s.y2Log) {
+          const p = push(
+            s.y2Log,
+            anim ? (s.prevY2Log ?? null) : null,
+            lw,
+            anim,
+          );
+          y2Log = p.cur;
+          prevY2Log = p.prev;
+        } else if (y2) {
+          y2Log = logMap(y2.cur.subarray(0, m), invLb);
+          prevY2Log =
+            anim && y2.prev ? logMap(y2.prev.subarray(0, m), invLb) : null;
         }
       }
       // shift the break index with the buffer, extend if the tail breaks
@@ -1886,9 +2013,7 @@ export class Chart {
       const bad =
         !Number.isFinite(v) ||
         (logY && v <= 0) ||
-        (y2New !== null &&
-          (!Number.isFinite(y2New[m - 1] as number) ||
-            (logY && (y2New[m - 1] as number) <= 0)));
+        (y2 !== null && (!Number.isFinite(y2Tail) || (logY && y2Tail <= 0)));
       if (bad) {
         if (!gapIdx) gapIdx = [];
         gapIdx.push(m - 1);
@@ -1896,14 +2021,14 @@ export class Chart {
       return {
         label: s.label,
         color: s.color,
-        y: yNew,
-        prevY,
-        yLog: yLogNew,
+        y: y.cur,
+        prevY: y.prev,
+        yLog,
         prevYLog,
-        r: rNew,
-        y2: y2New,
-        prevY2,
-        y2Log: y2LogNew,
+        r: r ? r.cur : null,
+        y2: y2 ? y2.cur : null,
+        prevY2: y2 ? y2.prev : null,
+        y2Log,
         prevY2Log,
         hasGaps: s.hasGaps || !Number.isFinite(v),
         gapIdx,
@@ -1911,14 +2036,14 @@ export class Chart {
       };
     });
 
-    const nd: NormalizedXY = { kind: "xy", sortedX, sortedXLog, series };
+    const nd: NormalizedXY = { kind: "xy", n: m, sortedX, sortedXLog, series };
     const resort = m > 1 && x < (sortedX[m - 2] as number);
     if (resort) {
       resortXY(nd);
       // reorder invalidates positional indices — rescan
       for (const s of nd.series) {
         let g: number[] | undefined;
-        for (let i = 0; i < s.y.length; i++) {
+        for (let i = 0; i < nd.n; i++) {
           const v = s.y[i] as number;
           if (!Number.isFinite(v) || (logY && v <= 0)) {
             if (!g) g = [];
@@ -1933,13 +2058,12 @@ export class Chart {
     if (resort) {
       this.dataRev++;
     } else if (this.gpu && !this.gpu.unavailable) {
-      // ring-buffer path: only the appended tail reaches the GPU. s.y[n-1]
-      // still holds the pre-append tail value (steady state shifts in place),
-      // which is what the new point animates up from
+      // ring-buffer path: only the appended tail reaches the GPU. oldTails[i]
+      // is the pre-append tail value — what the new point animates up from
       const ok = this.gpu.appended(
         x,
-        d.series.map((s, i) => ys[i] ?? (s.y[n - 1] as number)),
-        d.series.map((s) => s.y[n - 1] as number),
+        d.series.map((_, i) => ys[i] ?? oldTails[i] ?? 0),
+        oldTails,
         drop,
       );
       if (!ok) this.dataRev++;
@@ -2000,7 +2124,7 @@ function logMap(a: Float64Array, invL: number): Float64Array {
 }
 
 function resortXY(d: NormalizedXY): void {
-  const n = d.sortedX.length;
+  const n = d.n;
   const idx = new Uint32Array(n);
   for (let i = 0; i < n; i++) idx[i] = i;
   const xs = d.sortedX;

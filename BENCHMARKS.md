@@ -2,14 +2,14 @@
 
 Canvas2D vs WebGPU render paths, measured in a real browser.
 
-Benchmark date: 24 October 2026.
+Benchmark date: 9 December 2026 (v0.7.0 optimization pass; supersedes the 24 October 2026 run).
 
 ## Test device
 
 | | |
 |---|---|
 | Machine | Apple M5 Pro, 48 GB RAM |
-| OS | macOS 27.0.1 |
+| OS | macOS 27.2.1 |
 | Browser | Chromium 152 (Playwright) |
 | GPU adapter | Apple Metal 3 (WebGPU `core-features-and-limits`, `timestamp-query`, `subgroups`) |
 | Display | devicePixelRatio 2 |
@@ -17,8 +17,8 @@ Benchmark date: 24 October 2026.
 
 ## Methodology
 
-- **`submit`** — wall time of `chart.render(1)` on the JS thread (120 iterations, p50/p95/avg). A **whole-frame memo** keys each render on `(t, dataRev, gridRev, view domain, plot, hidden, hover, gpu state)` — an unchanged view returns early before `clearRect`, so `submit` ≈ 0 for repeat renders. A cold render (data/view change) still pays the full path: ~4 ms at line 1M canvas, ~140 ms at scatter 1M canvas, ~0.25–0.4 ms WebGPU encode+submit.
-- **`gpuMs`** — measured GPU execution time via `timestamp-query` (quantized ~100 µs; indicative, not exact).
+- **`submit`** — wall time of `chart.render(1)` on the JS thread (120 iterations, p50/p95/avg). A **whole-frame memo** keys each render on `(t, dataRev, gridRev, view domain, plot, hidden, hover, gpu state)` — an unchanged view returns early before `clearRect`, so `submit` ≈ 0 for repeat renders. A cold render (data/view change) still pays the full path: ~3.3 ms at line 1M canvas, ~10.6 ms at scatter 1M canvas (dense-mode column bucketing), ~0.25–0.4 ms WebGPU encode+submit.
+- **`gpuMs`** — measured GPU execution time via `timestamp-query` (quantized ~65 µs on this adapter; indicative, not exact).
 - **`appendMs`** — JS-side cost of `chart.append()` per call during a 3 s rAF stream.
 - Two series per chart unless noted. Data: `50 + 30·sin(i/500) + (i%17)` style dense signals.
 
@@ -28,10 +28,10 @@ Benchmark date: 24 October 2026.
 
 | Data | Canvas2D avg | WebGPU avg | WebGPU p95 |
 |---|---|---|---|
-| line 100k (2 series) | 0.027 | 0.017 | 0.10 |
-| line 1M (2 series) | 0.015 | 0.013 | 0.10 |
-| line 5M (2 series) | 0.023 | 0.010 | 0.10 |
-| scatter 1M (2 series) | 0.014 | 0.012 | 0.10 |
+| line 100k (2 series) | 0.007 | 0.007 | 0.10 |
+| line 1M (2 series) | 0.004 | 0.005 | 0.10 |
+| line 5M (2 series) | 0.002 | 0.003 | 0.10 |
+| scatter 1M (2 series) | 0.003 | 0.002 | 0.10 |
 
 `renderer: "auto"` matched `webgpu` in every case (GPU engaged at ≥50k total points via `gpuThreshold`).
 
@@ -41,51 +41,57 @@ The numbers collapsed vs the previous run because `render()` now memoizes the wh
 
 | Data | avg | p95 |
 |---|---|---|
-| line 100k | 0.23 ms | 0.26 |
-| line 1M | 0.43 ms | 0.52 |
-| line 5M | 0.12 ms | 0.20 |
+| line 100k | 0.066 ms | 0.066 |
+| line 1M | 0.131 ms | 0.131 |
+| line 5M | 0.13–0.20 ms | 0.20 |
 
-The 5M case is cheaper than 1M on the GPU because M4 compute decimation collapses the data to ≤4 points per pixel column before rasterization — vertex work is bounded by plot width, not point count.
+The 5M case is cheaper than 1M on the GPU because M4 compute decimation collapses the data to ≤4 points per pixel column before rasterization — vertex work is bounded by plot width, not point count. `gpuMs` is quantized to ~65 µs timestamp-query ticks and drifts with session/driver state — treat sub-0.1 ms differences as noise.
 
 ### Streaming — `window: 50_000`, `flow: true`, append per rAF
 
 | Renderer | fps | append() JS avg |
 |---|---|---|
-| canvas | 120.2 | 0.093 ms |
-| webgpu | 120.3 | 0.117 ms |
+| canvas | 120.0 | 0.046 ms |
+| webgpu | 120.3 | 0.040 ms |
 
-Append itself is already cheap either way (typed-array shift in place). The difference is that the WebGPU path writes only the appended tail (24 bytes/series) to the ring buffer and never re-uploads the window, while each subsequent frame render is ~0.2 ms instead of ms-scale decimation.
+Append itself is already cheap either way — windowed appends shift in place on over-allocated channels (`copyWithin`, amortized O(1)); unbounded appends (no `window`/`maxPoints`) are now ~O(1) too, vs O(n) copy-per-call before v0.7.0 (see `bench/append.ts`: ~85–300× faster at 10–100k buffers). The remaining difference is that the WebGPU path writes only the appended tail (24 bytes/series) to the ring buffer and never re-uploads the window, while each subsequent frame render is ~0.2 ms instead of ms-scale decimation.
 
-## Safari cross-check
+## Safari / WebKit cross-check
 
 | | |
 |---|---|
-| Browser | Safari 27.0.1 (WebKit 605.1.15) |
-| WebGPU | supported (`navigator.gpu`, Metal) |
-| Timing note | `performance.now()` quantized to ~1 ms — sub-ms cells only resolvable via averages |
+| Browser | Playwright WebKit build on macOS 27.2.1 |
+| WebGPU | supported (`navigator.gpu`, Apple adapter) |
+| Timing note | `performance.now()` quantized to ~1 ms — sub-ms cells only resolvable via averages; `gpuMs` is not meaningful on this port |
 
-`submit` avg ms vs Chromium 152 (same build, same machine). Safari figures predate the whole-frame memo — repeat renders there are now ~0 as well; treat them as the warm/cold-path comparison:
+`submit` avg ms, v0.7.0 build, same harness as Chromium:
 
-| Cell | Chromium (post-memo) | Safari (pre-memo) |
+| Cell | Chromium | WebKit |
 |---|---|---|
-| line 100k canvas | 0.027 | ~0.45 |
-| line 100k webgpu | 0.017 | ~0.35 |
-| line 1M canvas | 0.015 | ~0.9 |
-| scatter 1M canvas | 0.014 | ~545 (p50 352) |
+| line 100k canvas | 0.007 | ~0.017 |
+| line 100k webgpu | 0.007 | ~0.033 |
+| line 1M canvas | 0.004 | ~0 |
+| scatter 1M canvas | 0.003 | ~0 |
+| cold scatter 1M canvas | ~10.6 ms | ~4.7 ms |
+| cold line 1M canvas | ~3.3 ms | ~3.7 ms |
+| stream 50k-window canvas | 120.0 fps / 0.046 ms append | 60.7 fps / ~0.07 ms append |
+| stream 50k-window webgpu | 120.3 fps / 0.040 ms append | 46.7 fps / ~0.04 ms append |
+
+(Pre-v0.7.0 reference, Safari 27.0.1 / WebKit 605.1.15: ~0.45 ms line 100k canvas, ~545 ms cold scatter 1M canvas.)
 
 Differences vs Chrome:
 
 - **Memoized line path is sub-ms in both engines** — repeat renders of an unchanged view are one `stroke()` + blit in either renderer.
-- **WebGPU submit is comparable** (~0.35 vs ~0.25 ms at 100k) — the GPU path works end-to-end on WebKit, including `timestamp-query`-free adapters (gpuMs not available without the feature).
-- **Scatter/bubble arc raster is ~4× slower in WebKit** (~545 ms vs ~140 ms at 1M canvas). On Safari, `renderer: "auto"`/WebGPU (~0.2 ms, one instanced quad draw) is effectively required at large point counts — Canvas2D `arc`-per-point is ~2700× slower.
-- WebGPU submit reads higher than this doc's original Chromium 152 run (~0.16–0.18) in **both** browsers on this machine — the delta is session/driver state, not engine or code.
+- **WebGPU works end-to-end on WebKit**, including adapter acquisition and `gpuActive` engagement; `gpuMs` values are reported by the port but aren't trustworthy (no real timestamp-query calibration).
+- **Dense scatter bucketing helps WebKit enormously** — cold scatter 1M canvas is ~4.7 ms post-v0.7.0 vs ~545 ms pre-v0.7.0 on the older WebKit, and ~10.6 ms on Chromium. `renderer: "auto"`/WebGPU remains a fine choice at large point counts.
+- **Streaming fps is vsync/headless-throttled on WebKit** (60.7 canvas / 46.7 webgpu vs 120 on Chromium) — append JS cost itself is comparable (~0.04–0.07 ms, within timer quantization).
 
 ## Takeaways
 
-- Repeat renders are **free** (~0.01–0.03 ms, the memo key compare): an unchanged view early-returns before `clearRect`. Cold renders still do the real work.
+- Repeat renders are **free** (~0.002–0.007 ms, the memo key compare): an unchanged view early-returns before `clearRect`. Cold renders still do the real work.
 - Cold-path JS cost is effectively **O(decimated output)**, not O(n): Canvas2D decimates+traces to ≤4 pts/column; WebGPU either reuses the cached decimation buffer or dispatches the compute pass once per (data, view) change.
 - Canvas2D remains the right default below ~50k total points (no adapter acquisition, no buffer upload) — hence `renderer: "auto"` + `gpuThreshold`.
-- Cold scatter is the largest cold-path gap (~140 ms canvas — arc per point — vs ~0.2 ms GPU instanced quad); the memo makes it a non-issue on repaints but first paint of 1M scatter still wants WebGPU.
+- Cold scatter is no longer the dominant cold-path cost (~10.6 ms canvas with dense-mode bucketing vs ~0.2 ms GPU instanced quad); the memo makes repaints free either way.
 
 ## Reproduce
 

@@ -1,5 +1,45 @@
 # Changelog
 
+## 0.7.0
+
+Primarily another performance release, focused on the streaming path and cold scatter. 
+
+Unbounded `append()` is now amortized O(1) — series channels are over-allocated typed arrays with a logical length (`NormalizedXY.n`), grown geometrically instead of copied per call. 
+Canvas2D scatter/bubble iterate only the visible x-window (binary search on `sortedX`), share one pooled pixel-x map across series, inline the affine scale math, and bucket to ≤3 markers per pixel column when points are denser than ~4/column — cold scatter 1M drops from ~140 ms to ~10.6 ms. 
+GPU uniform writes go straight into the staging buffer (no per-op temp array) and parsed colors are memoized.
+
+### Added
+
+- **Stacked area** — `type: "area"` now honors `stacked: true`: each series bands between its cumulative edge and the running stack below it, with positive and negative values accumulating into separate stacks. Edge values lerp per point (including `flow` ripples and `curve` modes — the bottom edge is traced in reverse so smooth/cubic curves stay smooth on both sides), the y-domain covers cumulative sums, and legend toggles re-stack live. Ignored under `yScale: "log"` (falls back to a normal area) and not available on the WebGPU path. Note: stacked bands are not decimated, so extremely dense stacks render every point.
+- **Horizontal bars** — `type: "bar"` gains `horizontal: true`: categories move to the vertical axis (first category on top) and values to the horizontal axis. Works with grouped and `stacked` bars, including negative values; rounded corners move to the value end. The value axis keeps the `yScale`/`yMin`/`yMax`/`labels.y` semantics (a log value axis is `yScale: "log"`), value ticks/grid draw vertically on x, category labels right-align in a measured left gutter, and hit-testing/hover rects transpose accordingly. `combo`, `waterfall` and other category types ignore the flag.
+
+### Performance
+
+#### Canvas2D
+
+- **`append()` capacity buffers** — `sortedX`/`y`/`prevY`/`y2`/`r`/log channels keep capacity ≥ `n` and shift via `copyWithin`; growth is ×1.5 geometric. Unbounded appends (no `window`/`maxPoints`) went from O(n) copy-per-call to ~O(1): **~85×** faster at a 10k buffer, **~230–300×** at 50–100k (node/jsdom harness: 0.026→0.0003 ms, 0.062→0.0002 ms, 0.093→0.0004 ms per append).
+- **Scatter/bubble rewrite** — pooled shared x-pixel map, binary-searched visible window, inlined affine scales (log axes use the cached display-space arrays), and dense-mode column bucketing (min-y/max-y, plus max-radius for bubble) above ~4 points per pixel column. Cold render: **scatter 1M ~140 ms → ~10.6 ms (~13×)**, scatter 100k ~14.3 ms → ~1.5 ms (~9.5×). Sparse views still draw every point exactly.
+- **`decimateSeriesPx` scratch bound** — pooled output is sized by gap-run count, not `n + separators`.
+- **`layout()` label-width memo** — y-tick `measureText` results are cached per tick value, so pan/wheel moves skip re-measuring.
+- **Bar charts** — rounded bars batch into one `Path2D` per series (was `beginPath` + 4 `arcTo` + `fill` per bar); bars narrower than 4 px use `fillRect`.
+- **Hover** — `HoverInfo.values` carries the source series index, removing a `series.find()` per value in `drawHover`; `frameKey` uses a hover revision counter instead of `JSON.stringify(this.hover)`.
+
+#### WebGPU
+
+- **`writeU` writes uniforms directly** into the staging buffer — no `Float32Array` temp per draw op.
+- **`colorRgba` memo** — `parseColor` runs once per color (bounded 256-entry cache) instead of per draw op per frame.
+- **`gpuMs`** — line 100k **0.23 → 0.066 ms (~3.5×)**, line 1M **0.43 → 0.13 ms (~3.3×)**, line 5M ~0.12 → ~0.13–0.20 ms (within timestamp-query noise).
+
+#### All renderers
+
+- **Streaming append** (`window: 50_000`, `flow: true`, append per rAF): append JS avg **0.093 → 0.046 ms canvas (~2×)**, **0.117 → 0.040 ms WebGPU (~2.9×)**; achieved fps unchanged at ~120 (vsync-bound).
+- **Cold line renders** — line 1M canvas ~4 ms → ~3.3 ms; memoized repeat `submit` stays ~0.002–0.007 ms across the board.
+
+### Notes
+
+- Dense scatter/bubble bucketing is a visual trade-off only above the density threshold; below it, rendering is per-point identical to before.
+- `NormalizedXY` gained a logical `n` field — series channels may be over-allocated; only `[0, n)` is valid. Internal consumers were updated; the public API is unchanged.
+
 ## 0.6.2
 
 ### Changed

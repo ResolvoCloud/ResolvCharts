@@ -1,4 +1,5 @@
 import { afterEach, describe, expect, it } from "vitest";
+import { hitBar } from "../src/charts/bar";
 import { createChart } from "../src/index";
 
 function makeEl(w = 400, h = 240): HTMLElement {
@@ -220,6 +221,120 @@ describe("createChart", () => {
       animate: false,
     });
     await wait();
+    chart.destroy();
+  });
+
+  it("creates a stacked area chart", async () => {
+    const el = makeEl();
+    cleanup.push(el);
+    const chart = createChart(el, {
+      type: "area",
+      stacked: true,
+      data: {
+        x: [0, 1, 2, 3],
+        series: [
+          { label: "a", y: [10, 10, 10, 10] },
+          { label: "b", y: [10, -5, 10, 10] },
+        ],
+      },
+      animate: false,
+    });
+    await wait();
+    const c = chart as unknown as {
+      domains(): { x: [number, number]; y: [number, number] };
+    };
+    const dom = c.domains();
+    // stack tops reach +20 and bottoms -5 — the domain must cover them
+    expect(dom.y[1]).toBeGreaterThanOrEqual(20);
+    expect(dom.y[0]).toBeLessThanOrEqual(-5);
+    chart.destroy();
+  });
+
+  it("creates a horizontal bar chart", async () => {
+    const el = makeEl();
+    cleanup.push(el);
+    const chart = createChart(el, {
+      type: "bar",
+      horizontal: true,
+      data: {
+        categories: ["A", "B", "C"],
+        series: [
+          { label: "x", values: [3, 7, 5] },
+          { label: "y", values: [2, 4, 6] },
+        ],
+      },
+      animate: false,
+    });
+    await wait();
+    chart.destroy();
+  });
+
+  it("horizontal bar puts the value domain on x", async () => {
+    const el = makeEl();
+    cleanup.push(el);
+    const chart = createChart(el, {
+      type: "bar",
+      horizontal: true,
+      data: {
+        categories: ["A", "B", "C"],
+        series: [{ values: [10, 20, 30] }],
+      },
+      animate: false,
+    });
+    await wait();
+    const c = chart as unknown as {
+      domains(): { x: [number, number]; y: [number, number] };
+    };
+    const dom = c.domains();
+    expect(dom.x[1]).toBeGreaterThan(30);
+    expect(dom.y).toEqual([3, 0]);
+    chart.destroy();
+  });
+
+  it("horizontal bar hit-test returns transposed rect", async () => {
+    const el = makeEl();
+    cleanup.push(el);
+    const chart = createChart(el, {
+      type: "bar",
+      horizontal: true,
+      data: {
+        categories: ["A", "B"],
+        series: [{ values: [4, 8] }],
+      },
+      animate: false,
+    });
+    await wait();
+    const c = chart as unknown as {
+      backend: { plot: { x: number; y: number; w: number; h: number } };
+      makeScales(): {
+        xScale: (v: number) => number;
+        yScale: (v: number) => number;
+      };
+      data: Parameters<typeof hitBar>[0]["data"];
+      hidden: ReadonlySet<number>;
+      options: Parameters<typeof hitBar>[0]["opts"];
+      theme: Parameters<typeof hitBar>[0]["theme"];
+    };
+    const scales = c.makeScales();
+    const plot = c.backend.plot;
+    const r = {
+      backend: c.backend,
+      ctx: null,
+      plot,
+      theme: c.theme,
+      opts: c.options,
+      data: c.data,
+      hidden: c.hidden,
+      xScale: scales.xScale,
+      yScale: scales.yScale,
+      t: 1,
+    } as unknown as Parameters<typeof hitBar>[0];
+    // inside the first category's bar, mid-value
+    const info = hitBar(r, scales.xScale(2), plot.y + plot.h / 4);
+    expect(info?.kind).toBe("bar");
+    expect(info?.category).toBe("A");
+    expect(info?.value).toBe(4);
+    if (info?.kind === "bar") expect(info.rect.w).toBeGreaterThan(info.rect.h);
     chart.destroy();
   });
 

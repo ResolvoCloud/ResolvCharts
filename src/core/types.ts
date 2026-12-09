@@ -176,7 +176,13 @@ export type HoverInfo =
       x: number;
       px: number;
       py: number;
-      values: { label: string; color: string; y: number }[];
+      values: {
+        label: string;
+        color: string;
+        y: number;
+        /** source series index — lets renderers skip a find() per value */
+        si?: number;
+      }[];
       /** Tooltip title override (e.g. category name on `combo` charts). */
       title?: string;
     }
@@ -394,8 +400,19 @@ export interface ChartOptions {
    * @category Charts
    */
   canvas?: CanvasRenderingContext2DSettings;
-  /** For `bar`: stack series per category instead of grouping. */
+  /**
+   * For `bar`: stack series per category instead of grouping.
+   * For `area`: stack series into a stacked area chart (positive and
+   * negative values accumulate separately; ignored under `yScale: "log"`).
+   */
   stacked?: boolean;
+  /**
+   * For `bar`: transpose the chart — categories on the vertical axis,
+   * values on the horizontal axis. The value axis keeps the `yScale`,
+   * `yMin`/`yMax` and `labels.y` semantics; category labels move to the
+   * left gutter.
+   */
+  horizontal?: boolean;
   /** For `baseline`: reference value the line is compared against (default: first point). */
   baseline?: number;
   /** Fixed CSS height in px; defaults to element height or 240 (32 for sparkline). */
@@ -503,6 +520,13 @@ export interface NormalizedSeries {
 
 export interface NormalizedXY {
   kind: "xy";
+  /**
+   * Logical point count. `sortedX` and every series channel are flat
+   * `Float64Array`s that may be over-allocated (capacity ≥ `n`, front-aligned);
+   * only indices `[0, n)` are valid. `append()` exploits the spare capacity
+   * for O(1)-ish writes instead of reallocating per sample.
+   */
+  n: number;
   sortedX: Float64Array;
   /** `log_b(sortedX)` under `xScale: "log"` — see {@link NormalizedSeries.yLog}. */
   sortedXLog?: Float64Array | undefined;

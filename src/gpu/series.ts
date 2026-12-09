@@ -2,6 +2,19 @@ import type { NormalizedSeries, NormalizedXY, Rect } from "../core/types";
 import { parseColor } from "./color";
 import { type GpuRequestOptions, getGpuDevice } from "./device";
 
+/** parseColor memo — series colors repeat every frame; cap bounds memory */
+const RGBA_CACHE_MAX = 256;
+const rgbaCache = new Map<string, readonly [number, number, number, number]>();
+function colorRgba(c: string): readonly [number, number, number, number] {
+  let v = rgbaCache.get(c);
+  if (!v) {
+    v = parseColor(c);
+    if (rgbaCache.size >= RGBA_CACHE_MAX) rgbaCache.clear();
+    rgbaCache.set(c, v);
+  }
+  return v;
+}
+
 /**
  * WebGPU series renderer. Data is uploaded once per series as affine-encoded
  * f32 [x, y] pairs (+ an encoded prevY channel for animation) and lives on the
@@ -715,7 +728,7 @@ export class GpuSeries {
     const xsL = this.invLx && d.sortedXLog ? d.sortedXLog : null;
     const ysL = this.invLy && s.yLog ? s.yLog : null;
     const pvL = ysL && s.prevYLog ? s.prevYLog : null;
-    const n = Math.min(xs.length, s.y.length);
+    const n = d.n;
     const xr =
       n > 0 ? (xsL ? (xsL[0] as number) : this.tx(xs[0] as number)) : 0;
     const xu =
@@ -920,23 +933,46 @@ export class GpuSeries {
   ): number {
     const off = this.uOff;
     this.uOff += UBYTES;
-    const u = new Float32Array(UVEC * 4);
-    u.set([this.canvas.width, this.canvas.height, this.dpr, 0]);
-    const [r, g, b, a] = parseColor(color);
-    u.set([r, g, b, a * alpha], 4);
-    u.set(p, 8);
-    u.set(map, 12);
-    const inv = s.n > 1 ? this.flow / (s.n - 1) : 0;
-    u.set([this.t, this.flow, inv, 0], 16);
-    u.set([s.start, s.cap, s.n, 0], 20);
-    u.set([dec[0], dec[1], 0, 0], 24);
-    // staged — one queue.writeBuffer for all uniforms in end()
-    if (this.uStage.length < this.uOff / 4 + UVEC * 4) {
-      const bigger = new Float32Array(this.uOff / 4 + UVEC * 4);
+    const need = this.uOff / 4;
+    // staged — one queue.writeBuffer for all uniforms in end(). Fields are
+    // written straight into uStage; no per-op temp array.
+    if (this.uStage.length < need) {
+      const bigger = new Float32Array(need + UVEC * 4);
       bigger.set(this.uStage);
       this.uStage = bigger;
     }
-    this.uStage.set(u, off / 4);
+    const u = this.uStage;
+    const o = off / 4;
+    u[o] = this.canvas.width;
+    u[o + 1] = this.canvas.height;
+    u[o + 2] = this.dpr;
+    u[o + 3] = 0;
+    const [r, g, b, a] = colorRgba(color);
+    u[o + 4] = r;
+    u[o + 5] = g;
+    u[o + 6] = b;
+    u[o + 7] = a * alpha;
+    u[o + 8] = p[0];
+    u[o + 9] = p[1];
+    u[o + 10] = p[2];
+    u[o + 11] = p[3];
+    u[o + 12] = map[0];
+    u[o + 13] = map[1];
+    u[o + 14] = map[2];
+    u[o + 15] = map[3];
+    const inv = s.n > 1 ? this.flow / (s.n - 1) : 0;
+    u[o + 16] = this.t;
+    u[o + 17] = this.flow;
+    u[o + 18] = inv;
+    u[o + 19] = 0;
+    u[o + 20] = s.start;
+    u[o + 21] = s.cap;
+    u[o + 22] = s.n;
+    u[o + 23] = 0;
+    u[o + 24] = dec[0];
+    u[o + 25] = dec[1];
+    u[o + 26] = 0;
+    u[o + 27] = 0;
     return off;
   }
 

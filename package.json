@@ -1,6 +1,6 @@
 {
   "name": "resolvcharts",
-  "version": "0.6.2",
+  "version": "0.7.0",
   "description": "A minimal, zero-dependency canvas charting library",
   "author": {
     "name": "Resolvo Cloud",

@@ -139,13 +139,18 @@ export function hitRadar(
   while (rel < 0) rel += Math.PI * 2;
   while (rel >= Math.PI * 2) rel -= Math.PI * 2;
   const i = Math.round((rel / (Math.PI * 2)) * n) % n;
-  const values: { label: string; color: string; y: number }[] = [];
+  const values: {
+    label: string;
+    color: string;
+    y: number;
+    si?: number;
+  }[] = [];
   for (let si = 0; si < d.series.length; si++) {
     const s = d.series[si];
     if (!s || r.hidden.has(si)) continue;
     const y = s.values[i] as number;
     if (!Number.isFinite(y)) continue;
-    values.push({ label: s.label, color: s.color, y });
+    values.push({ label: s.label, color: s.color, y, si });
   }
   return {
     kind: "point",

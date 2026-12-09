@@ -8,7 +8,7 @@ export function renderSparkline(r: RenderContext): void {
   const d = r.data;
   const ctx = r.ctx;
   const s = d.series[0];
-  if (!s || d.sortedX.length === 0 || r.hidden.has(0)) return;
+  if (!s || d.n === 0 || r.hidden.has(0)) return;
   const pts = seriesPoints(r, s);
   const dn = pts.length / 2;
   const path = new Path2D();

@@ -12,7 +12,7 @@ export function renderBaseline(r: RenderContext): void {
   if (!isXY(r.data)) return;
   const d = r.data;
   const s = d.series[0];
-  if (!s || d.sortedX.length === 0 || r.hidden.has(0)) return;
+  if (!s || d.n === 0 || r.hidden.has(0)) return;
   const ctx = r.ctx;
   const base = r.opts.baseline ?? (s.y[0] as number);
   const basePx = Math.max(

@@ -219,10 +219,13 @@ export function decimateSeriesPx(
   const invLy = ly ? 1 / Math.log(ly) : 0;
   const lxT = pre?.x ? undefined : lx;
   const lyT = pre?.y ? undefined : ly;
-  // output bound without a prescan: ≤ min(n, 4/col) decimated pts + ≤ n
-  // separators (≤ one per gap) — slightly over-allocates, but the buffer is
-  // pooled so the grow cost is paid once
-  const maxPts = Math.min(n, 4 * (Math.ceil(pixelWidth) + 8)) + n + 1;
+  // output bound without a prescan: ≤ min(n, 4/col) decimated pts + separators.
+  // Separators need finite runs on both sides, so they're bounded by the gap
+  // count (gapIdx entries), not by n — the pooled buffer stays small even at
+  // multi-million points. The gaps-without-gapIdx fallback keeps the n bound.
+  const sepBound =
+    gapIdx != null && gapIdx.length > 0 ? gapIdx.length + 1 : gaps ? n : 1;
+  const maxPts = Math.min(n, 4 * (Math.ceil(pixelWidth) + 8)) + sepBound + 1;
   // +8 slack: a column emits up to 4 points as one block — the grouped
   // capacity check must not starve when only a few slots remain
   if (decScratch.length < maxPts * 2 + 8) {

@@ -148,7 +148,12 @@ export function hitCombo(r: RenderContext, px: number): HoverInfo | null {
   );
   const slot = r.plot.w / cats;
   let py = r.plot.y + r.plot.h;
-  const values: { label: string; color: string; y: number }[] = [];
+  const values: {
+    label: string;
+    color: string;
+    y: number;
+    si?: number;
+  }[] = [];
   for (let i = 0; i < d.series.length; i++) {
     const s = d.series[i];
     if (!s || r.hidden.has(i)) continue;
@@ -156,7 +161,7 @@ export function hitCombo(r: RenderContext, px: number): HoverInfo | null {
     if (!Number.isFinite(y)) continue;
     const sy = r.yScale(y);
     if (sy < py) py = sy;
-    values.push({ label: s.label, color: s.color, y });
+    values.push({ label: s.label, color: s.color, y, si: i });
   }
   return {
     kind: "point",
