@@ -1,5 +1,12 @@
 # Changelog
 
+## Unreleased
+
+### Added
+
+- **Chart extensions (`use()`)** — `ChartOptions.type` now accepts any string. New `use([ChartExtension])` from `resolvcharts` registers additional chart types at runtime; each extension is a plain `{ type, module }` descriptor shipped as its own entry point (`resolvcharts/<type>`), so unused extensions tree-shake away. `TypeModule` gained optional `normalize` and `extraAxes` hooks so extensions can own their data shape and draw secondary axes. Built-in modules moved to `src/core/ext.ts`; `normalizeCategoryData` is exported for reuse by category-based extensions.
+- **Pareto chart** — `resolvcharts/pareto` exports `ParetoChart`: categories sorted by descending total (summed across visible series) rendered as bars, with a cumulative-percentage line and a right-edge 0–100% axis. Reuses `CategoryData`; supports legend toggles, animations, and hit-testing (reports the aggregated "Total" per sorted slot).
+
 ## 0.7.0
 
 Primarily another performance release, focused on the streaming path and cold scatter. 

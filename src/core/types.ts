@@ -303,7 +303,11 @@ export interface ZoomOptions {
  * @category Charts
  */
 export interface ChartOptions {
-  type: ChartType;
+  /**
+   * Built-in {@link ChartType} or an extension type registered via `use()`
+   * (e.g. `"pareto"` from `resolvcharts/pareto`).
+   */
+  type: ChartType | (string & {});
   data: ChartData;
   theme?: "light" | "dark" | Partial<ThemeTokens>;
   /** Accent color applied to the first series. */

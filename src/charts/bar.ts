@@ -167,7 +167,7 @@ function vendX(rect: Rect, v: number): number {
 }
 
 /** animated category value; NaN = missing datum */
-function catValue(
+export function catValue(
   s: { values: Float64Array; prevValues: Float64Array | null },
   ci: number,
   t: number,

@@ -1,24 +1,9 @@
-import { hitBar, renderBar } from "../charts/bar";
-import { hitBaseline, renderBaseline } from "../charts/baseline";
-import { hitBubble, renderBubble } from "../charts/bubble";
-import { hitCandle, renderCandles } from "../charts/candle";
-import { hitCombo, renderCombo } from "../charts/combo";
-import { hitDonut, renderDonut } from "../charts/donut";
-import { hitFunnel, renderFunnel } from "../charts/funnel";
-import {
-  FLOW_RIPPLE,
-  hitXY,
-  renderLine,
-  renderStackedArea,
-} from "../charts/line";
-import { drawRadarHover, hitRadar, renderRadar } from "../charts/radar";
-import { hitRangeArea, renderRangeArea } from "../charts/rangearea";
+import { FLOW_RIPPLE } from "../charts/line";
+import { drawRadarHover } from "../charts/radar";
 import type { RenderContext } from "../charts/registry";
-import { hitScatter, renderScatter } from "../charts/scatter";
-import { hitSparkline, renderSparkline } from "../charts/sparkline";
-import { hitWaterfall, renderWaterfall } from "../charts/waterfall";
 import { CanvasBackend } from "./canvas";
 import { withAlpha } from "./color";
+import { MODULES, type TypeModule } from "./ext";
 import { formatSI } from "./format";
 import { Legend, type LegendItem } from "./legend";
 import {
@@ -39,6 +24,7 @@ import type {
   ChartType,
   DonutData,
   HoverInfo,
+  NormalizedCategory,
   NormalizedData,
   NormalizedXY,
   OHLCData,
@@ -51,114 +37,10 @@ import type {
   ZoomOptions,
 } from "./types";
 
-interface TypeModule {
-  render: (r: RenderContext) => void;
-  hit?: (r: RenderContext, px: number, py: number) => HoverInfo | null;
-  axes: boolean;
-  defaultTooltip: boolean;
-}
-
-const MODULES: Record<ChartType, TypeModule> = {
-  line: {
-    render: (r) => renderLine(r, false),
-    hit: (r, px) => hitXY(r, px),
-    axes: true,
-    defaultTooltip: true,
-  },
-  area: {
-    render: (r) =>
-      r.opts.stacked && r.opts.yScale !== "log"
-        ? renderStackedArea(r)
-        : renderLine(r, true),
-    hit: (r, px) => hitXY(r, px),
-    axes: true,
-    defaultTooltip: true,
-  },
-  scatter: {
-    render: renderScatter,
-    hit: (r, px) => hitScatter(r, px),
-    axes: true,
-    defaultTooltip: true,
-  },
-  bubble: {
-    render: renderBubble,
-    hit: (r, px) => hitBubble(r, px),
-    axes: true,
-    defaultTooltip: true,
-  },
-  rangearea: {
-    render: renderRangeArea,
-    hit: (r, px) => hitRangeArea(r, px),
-    axes: true,
-    defaultTooltip: true,
-  },
-  pie: {
-    render: renderDonut,
-    hit: hitDonut,
-    axes: false,
-    defaultTooltip: true,
-  },
-  radar: {
-    render: renderRadar,
-    hit: hitRadar,
-    axes: false,
-    defaultTooltip: true,
-  },
-  funnel: {
-    render: renderFunnel,
-    hit: hitFunnel,
-    axes: false,
-    defaultTooltip: true,
-  },
-  bar: { render: renderBar, hit: hitBar, axes: true, defaultTooltip: true },
-  combo: {
-    render: renderCombo,
-    hit: (r, px) => hitCombo(r, px),
-    axes: true,
-    defaultTooltip: true,
-  },
-  sparkline: {
-    render: renderSparkline,
-    hit: (r, px) => hitSparkline(r, px),
-    axes: false,
-    defaultTooltip: false,
-  },
-  donut: {
-    render: renderDonut,
-    hit: hitDonut,
-    axes: false,
-    defaultTooltip: true,
-  },
-  candle: {
-    render: (r) => renderCandles(r, false),
-    hit: (r, px) => hitCandle(r, px),
-    axes: true,
-    defaultTooltip: true,
-  },
-  ohlc: {
-    render: (r) => renderCandles(r, true),
-    hit: (r, px) => hitCandle(r, px),
-    axes: true,
-    defaultTooltip: true,
-  },
-  waterfall: {
-    render: renderWaterfall,
-    hit: hitWaterfall,
-    axes: true,
-    defaultTooltip: true,
-  },
-  baseline: {
-    render: renderBaseline,
-    hit: (r, px) => hitBaseline(r, px),
-    axes: true,
-    defaultTooltip: true,
-  },
-};
-
 const LABEL_H = 20;
 const GUTTER_PAD = 10;
 /** chart types with a WebGPU series path */
-const GPU_KIND: Partial<Record<ChartType, "line" | "area" | "points">> = {
+const GPU_KIND: Partial<Record<string, "line" | "area" | "points">> = {
   line: "line",
   area: "area",
   sparkline: "line",
@@ -168,6 +50,43 @@ const GPU_KIND: Partial<Record<ChartType, "line" | "area" | "points">> = {
 const EDGE_KEEP = 3;
 /** default point count at which `renderer: "auto"` engages the GPU path */
 const GPU_THRESHOLD = 50_000;
+
+/**
+ * Shared category-data normalizer — used by the built-in bar/combo/radar/
+ * funnel types and exported for extension modules that reuse the
+ * {@link NormalizedCategory} shape (e.g. pareto).
+ */
+export function normalizeCategoryData(
+  d: CategoryData,
+  prev: NormalizedData | null,
+  theme: ThemeTokens,
+): NormalizedCategory {
+  const prevSeries = prev?.kind === "category" ? prev.series : [];
+  return {
+    kind: "category",
+    categories: [...d.categories],
+    series: d.series.map((s, i) => {
+      const values = new Float64Array(s.values.length);
+      let hasGaps = false;
+      for (let k = 0; k < values.length; k++) {
+        const v = s.values[k] as number;
+        if (Number.isFinite(v)) values[k] = v;
+        else {
+          values[k] = NaN;
+          hasGaps = true;
+        }
+      }
+      return {
+        label: s.label ?? `Series ${i + 1}`,
+        color: seriesColor(theme, i, s.color),
+        kind: s.kind ?? "column",
+        values,
+        prevValues: prevSeries[i]?.values ?? null,
+        hasGaps,
+      };
+    }),
+  };
+}
 
 /** Chart instance. Create via {@link createChart}.
  * @category Charts
@@ -276,7 +195,13 @@ export class Chart {
     this.el = el;
     this.options = options;
     this.theme = resolveTheme(options.theme, options.accent);
-    this.mod = MODULES[options.type];
+    const mod = MODULES[options.type];
+    if (!mod) {
+      throw new Error(
+        `Unknown chart type "${options.type}" — register it with use() from the matching resolvcharts/<type> entry point`,
+      );
+    }
+    this.mod = mod;
     const style = getComputedStyle(el);
     if (style.position === "static") el.style.position = "relative";
     if (options.height) el.style.height = `${options.height}px`;
@@ -356,6 +281,9 @@ export class Chart {
     data: ChartData,
     prev: NormalizedData | null,
   ): NormalizedData {
+    // extension chart types own their data shape entirely
+    const ext = this.mod.normalize;
+    if (ext) return ext(data, this.options, prev, this.theme);
     const t = this.options.type;
     if (t === "candle" || t === "ohlc") {
       const d = data as OHLCData;
@@ -452,32 +380,7 @@ export class Chart {
       return { kind: "donut", slices, total };
     }
     if (t === "bar" || t === "combo" || t === "radar" || t === "funnel") {
-      const d = data as CategoryData;
-      const prevSeries = prev?.kind === "category" ? prev.series : [];
-      return {
-        kind: "category",
-        categories: [...d.categories],
-        series: d.series.map((s, i) => {
-          const values = new Float64Array(s.values.length);
-          let hasGaps = false;
-          for (let k = 0; k < values.length; k++) {
-            const v = s.values[k] as number;
-            if (Number.isFinite(v)) values[k] = v;
-            else {
-              values[k] = NaN;
-              hasGaps = true;
-            }
-          }
-          return {
-            label: s.label ?? `Series ${i + 1}`,
-            color: seriesColor(this.theme, i, s.color),
-            kind: s.kind ?? "column",
-            values,
-            prevValues: prevSeries[i]?.values ?? null,
-            hasGaps,
-          };
-        }),
-      };
+      return normalizeCategoryData(data as CategoryData, prev, this.theme);
     }
     const d = data as XYData;
     const logX = this.options.xScale === "log";
@@ -1545,6 +1448,13 @@ export class Chart {
         ctx.stroke();
       }
     }
+    this.mod.extraAxes?.({
+      ctx,
+      plot,
+      theme: this.theme,
+      xScale,
+      yScale,
+    });
     this.backend.blitGrid();
     this.gridKey = key;
   }

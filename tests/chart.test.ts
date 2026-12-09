@@ -823,4 +823,33 @@ describe("createChart", () => {
     await wait();
     chart.destroy();
   });
+
+  it("registers extension chart types via use()", async () => {
+    const { use } = await import("../src/index");
+    const { ParetoChart } = await import("../src/pareto");
+    use([ParetoChart]);
+    const el = makeEl();
+    cleanup.push(el);
+    const chart = createChart(el, {
+      type: "pareto",
+      data: {
+        categories: ["A", "B", "C"],
+        series: [{ values: [1, 5, 3] }],
+      },
+      animate: false,
+    });
+    await wait();
+    chart.destroy();
+  });
+
+  it("throws a helpful error for unregistered types", () => {
+    const el = makeEl();
+    cleanup.push(el);
+    expect(() =>
+      createChart(el, {
+        type: "not-a-chart",
+        data: { x: [0, 1], series: [{ y: [1, 2] }] },
+      }),
+    ).toThrow(/use\(\)/);
+  });
 });

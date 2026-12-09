@@ -72,6 +72,16 @@
         "default": "./dist/index.cjs"
       }
     },
+    "./pareto": {
+      "import": {
+        "types": "./dist/pareto.d.mts",
+        "default": "./dist/pareto.mjs"
+      },
+      "require": {
+        "types": "./dist/pareto.d.cts",
+        "default": "./dist/pareto.cjs"
+      }
+    },
     "./package.json": "./package.json"
   },
   "unpkg": "./dist/resolvcharts.global.min.js",
@@ -88,7 +98,7 @@
   },
   "scripts": {
     "dev": "tsdown --watch",
-    "build": "tsdown && tsdown --format iife --minify --global-name ResolvCharts -d .cdn-tmp && mv .cdn-tmp/index.iife.js dist/resolvcharts.global.min.js && mv .cdn-tmp/index.iife.js.map dist/resolvcharts.global.min.js.map && rm -rf .cdn-tmp",
+    "build": "tsdown && tsdown -c tsdown.global.config.ts --global-name ResolvCharts -d .cdn-tmp && mv .cdn-tmp/index.iife.js dist/resolvcharts.global.min.js && mv .cdn-tmp/index.iife.js.map dist/resolvcharts.global.min.js.map && rm -rf .cdn-tmp",
     "typecheck": "tsc --noEmit",
     "test": "vitest run",
     "bench": "tsdown bench/perf.ts -d .bench-out --format esm --no-dts --external jsdom && node .bench-out/perf.mjs",

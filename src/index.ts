@@ -1,5 +1,7 @@
-export { Chart, createChart } from "./core/chart";
+export { Chart, createChart, normalizeCategoryData } from "./core/chart";
 export { decimateM4 } from "./core/decimate";
+export type { AxisPaint, ChartExtension, TypeModule } from "./core/ext";
+export { use } from "./core/ext";
 export { formatNumber, formatSI } from "./core/format";
 export { nearestIndex } from "./core/hit";
 export {
