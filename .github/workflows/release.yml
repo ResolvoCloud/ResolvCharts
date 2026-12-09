@@ -3,6 +3,12 @@ name: Release
 on:
   push:
     tags: ["v*"]
+  workflow_dispatch:
+    inputs:
+      packages:
+        description: "Comma-separated package names to publish (empty = all)"
+        required: false
+        default: ""
 
 permissions:
   contents: read
@@ -23,4 +29,13 @@ jobs:
       - run: pnpm run typecheck && pnpm test && pnpm run lint
       - run: pnpm -r --filter resolvcharts-react --filter resolvcharts-solid run build
       # npm Trusted Publishing: OIDC auth via id-token, no NPM_TOKEN needed
-      - run: pnpm -r publish --provenance --access public --no-git-checks
+      - name: Publish
+        env:
+          PACKAGES: ${{ inputs.packages }}
+        run: |
+          if [ -n "$PACKAGES" ]; then
+            FILTERS=$(echo "$PACKAGES" | tr ',' '\n' | sed 's/^ *//;s/ *$//' | sed 's/^/--filter /' | tr '\n' ' ')
+            pnpm -r $FILTERS publish --provenance --access public --no-git-checks
+          else
+            pnpm -r publish --provenance --access public --no-git-checks
+          fi
